@@ -18,11 +18,13 @@
   #right { grid-column: 3; grid-row: 2; }
   #back { grid-column: 2; grid-row: 3; }
   input { width: 100%; }
+  #message { min-height: 1.5em; margin: 0; font-weight: bold; }
 </style>
 </head>
 <body>
 <h1>Trackbot</h1>
 <p id="status" role="status">Connecting</p>
+<p id="message" role="alert"></p>
 <div class="pad">
   <button id="forward" data-left="1" data-right="1">Forward</button>
   <button id="left" data-left="-1" data-right="1">Left</button>
@@ -49,7 +51,7 @@ async function post(path, body) {
   if (!response.ok) throw new Error((await response.json()).error);
 }
 
-const fail = error => { $("status").textContent = "Problem: " + error.message; };
+const fail = error => { $("message").textContent = "Not moving: " + error.message; };
 const stopNow = () => post("/api/stop", {}).catch(fail);
 
 async function keepDriving() {
@@ -62,6 +64,7 @@ async function keepDriving() {
       await post("/api/drive", {
         left: held.dataset.left * speed, right: held.dataset.right * speed, seconds: 0.5,
       });
+      $("message").textContent = "";
     } catch (error) { fail(error); }
     await new Promise(done => setTimeout(done, 150));
   }
@@ -113,7 +116,8 @@ async function showStatus() {
     const response = await fetch("/api/status", {signal: AbortSignal.timeout(2000)});
     const s = await response.json();
     $("status").textContent = s.connected
-      ? `${STATES[s.state] || s.state}. Motor battery ${s.battery_volts} V`
+      ? `${STATES[s.state] || s.state}. Motor battery ${s.battery_volts} V. ` +
+        `Obstacle stop ${s.obstacle_stop ? "on" : "off"}`
       : "Problem: " + s.error;
   } catch { $("status").textContent = "Can't reach the robot"; }
   setTimeout(showStatus, 1000);

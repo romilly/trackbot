@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tty
 from pathlib import Path
@@ -16,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+from lidar_packets import rotation
 
 ROOT = Path(__file__).parent.parent.parent
 MICROPYTHON = shutil.which("micropython")
@@ -24,7 +26,7 @@ pytestmark = pytest.mark.skipif(not MICROPYTHON, reason="micropython not install
 
 
 class Robot:
-    def __init__(self, log_path):
+    def __init__(self, log_path, *options):
         self.log_path = log_path
         ours, theirs = pty.openpty()
         tty.setraw(theirs)
@@ -37,7 +39,7 @@ class Robot:
             )
         self.server = subprocess.Popen(
             [sys.executable, str(ROOT / "pi/server.py"), "--host", "127.0.0.1",
-             "--port", "0", "--pico", os.ttyname(theirs)],
+             "--port", "0", "--pico", os.ttyname(theirs), *options],
             stdout=subprocess.PIPE, text=True,
         )
         port = self.server.stdout.readline().split()[-1]
@@ -148,3 +150,74 @@ def test_other_websites_cannot_drive_it(robot):
     body = {"left": 50, "right": 50, "seconds": 1}
     assert robot.post("/api/drive", body, "text/plain") == 415
     assert not robot.moving()
+
+
+class SimulatedLidar:
+    """Sends ten turns a second down a pretend serial port."""
+
+    def __init__(self):
+        self._ours, self._theirs = pty.openpty()
+        tty.setraw(self._theirs)
+        self.port = os.ttyname(self._theirs)
+        self.wall_mm = 3000  # distance to whatever is in front
+        self._running = threading.Event()
+        self._running.set()
+        self._thread = threading.Thread(target=self._run)
+        self._thread.start()
+
+    def _distance(self, angle):
+        return self.wall_mm if angle < 10 or angle > 350 else 3000
+
+    def _run(self):
+        while self._running.is_set():
+            os.write(self._ours, rotation(self._distance))
+            time.sleep(0.1)
+
+    def stop(self):
+        self._running.clear()
+        self._thread.join()
+
+    def close(self):
+        self.stop()
+        os.close(self._ours)
+        os.close(self._theirs)
+
+
+@pytest.fixture
+def lidar():
+    lidar = SimulatedLidar()
+    yield lidar
+    lidar.close()
+
+
+@pytest.fixture
+def guarded(tmp_path, lidar):
+    robot = Robot(tmp_path / "pwm.log", "--lidar", lidar.port)
+    time.sleep(0.5)
+    yield robot
+    robot.close()
+
+
+FORWARD = {"left": 50, "right": 50, "seconds": 5}
+BACK = {"left": -50, "right": -50, "seconds": 5}
+
+
+def test_stops_for_an_obstacle_but_can_back_away(guarded, lidar):
+    assert guarded.post("/api/drive", FORWARD) == 200
+    time.sleep(0.4)
+    assert guarded.moving()
+    lidar.wall_mm = 250
+    time.sleep(0.5)
+    assert not guarded.moving()
+    assert json.loads(guarded.get("/api/status"))["blocked"] == "obstacle ahead"
+    assert guarded.post("/api/drive", FORWARD) == 409
+    assert guarded.post("/api/drive", BACK) == 200
+
+
+def test_stops_if_the_lidar_fails(guarded, lidar):
+    assert guarded.post("/api/drive", FORWARD) == 200
+    time.sleep(0.4)
+    lidar.stop()
+    time.sleep(0.7)
+    assert not guarded.moving()
+    assert guarded.post("/api/drive", BACK) == 409

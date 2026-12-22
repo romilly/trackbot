@@ -1,6 +1,7 @@
 """Serves the driving page and a small JSON interface on the local network.
 
     python3 server.py [--port 8000] [--host 0.0.0.0] [--pico /dev/ttyACM0]
+                       [--lidar /dev/ttyAMA0]
 """
 
 import argparse
@@ -9,8 +10,10 @@ import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from lidar import Lidar
+from obstacles import ObstacleGuard
 from pico_link import PicoError, PicoLink
-from rover import Rover
+from rover import Blocked, Rover
 
 PAGE = Path(__file__).with_name("page.html")
 MAX_BODY = 1000
@@ -52,6 +55,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
+        except Blocked as error:
+            self._send_json(409, {"error": str(error)})
         except PicoError as error:
             self._send_json(503, {"error": str(error)})
         else:
@@ -91,9 +96,17 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--pico", help="serial port; found automatically if omitted")
+    parser.add_argument(
+        "--lidar", help="serial port of the LD06; without it, obstacles are ignored"
+    )
     args = parser.parse_args()
 
-    rover = Rover(PicoLink(args.pico))
+    guard = lidar = None
+    if args.lidar:
+        guard = ObstacleGuard()
+        lidar = Lidar(args.lidar, guard.add_points)
+        lidar.start()
+    rover = Rover(PicoLink(args.pico), guard)
     server = make_server(rover, args.host, args.port)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     rover.start()
@@ -104,6 +117,8 @@ def main():
         pass
     finally:
         rover.close()
+        if lidar:
+            lidar.close()
         server.server_close()
 
 

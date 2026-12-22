@@ -6,7 +6,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pico_link import PicoError, PicoStatus  # noqa: E402
-from rover import Rover  # noqa: E402
+from rover import Blocked, Rover  # noqa: E402
 
 
 class FakeLink:
@@ -53,7 +53,7 @@ def clock():
 
 @pytest.fixture
 def rover(link, clock):
-    return Rover(link, clock)
+    return Rover(link, clock=clock)
 
 
 def test_repeats_the_command_until_its_time_is_up(rover, link, clock):
@@ -106,6 +106,7 @@ def test_status(rover):
     rover.tick()
     assert rover.status() == {
         "connected": True, "error": None, "state": "stopped",
+        "obstacle_stop": False, "blocked": None,
         "left": 0, "right": 0, "battery_volts": 7.23,
     }
 
@@ -114,3 +115,31 @@ def test_close_stops_the_motors(rover, link):
     rover.drive(40, 40, 5)
     rover.close()
     assert link.sent[-2:] == ["stop", "close"]
+
+
+class FakeGuard:
+    reason = None
+
+    def problem(self, left, right):
+        return self.reason
+
+
+def test_refuses_to_drive_into_an_obstacle(link, clock):
+    guard = FakeGuard()
+    rover = Rover(link, guard, clock)
+    guard.reason = "obstacle ahead"
+    with pytest.raises(Blocked, match="obstacle ahead"):
+        rover.drive(40, 40, 1)
+    assert link.sent == ["stop"]
+
+
+def test_stops_when_an_obstacle_appears_and_stays_stopped(link, clock):
+    guard = FakeGuard()
+    rover = Rover(link, guard, clock)
+    rover.drive(40, 40, 5)
+    guard.reason = "obstacle ahead"
+    rover.tick()
+    assert rover.status()["blocked"] == "obstacle ahead"
+    guard.reason = None
+    rover.tick()
+    assert link.sent == [(40, 40), "stop"]
