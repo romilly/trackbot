@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trackbot</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 1.1rem system-ui, sans-serif; max-width: 24rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; margin: 1rem 0; }
+  button { font: inherit; min-height: 5rem; border: 2px solid; border-radius: .6rem;
+           touch-action: none; user-select: none; -webkit-user-select: none; }
+  button.on { background: #1a6fb5; color: #fff; }
+  #forward { grid-column: 2; }
+  #left { grid-column: 1; grid-row: 2; }
+  #stop { grid-column: 2; grid-row: 2; background: #b3261e; color: #fff; }
+  #right { grid-column: 3; grid-row: 2; }
+  #back { grid-column: 2; grid-row: 3; }
+  input { width: 100%; }
+</style>
+</head>
+<body>
+<h1>Trackbot</h1>
+<p id="status" role="status">Connecting</p>
+<div class="pad">
+  <button id="forward" data-left="1" data-right="1">Forward</button>
+  <button id="left" data-left="-1" data-right="1">Left</button>
+  <button id="stop">Stop</button>
+  <button id="right" data-left="1" data-right="-1">Right</button>
+  <button id="back" data-left="-1" data-right="-1">Back</button>
+</div>
+<label>Speed: <output id="percent">40</output>%
+  <input id="speed" type="range" min="10" max="100" step="5" value="40"></label>
+<p>Hold a button or an arrow key to drive. Let go to stop. Space also stops.</p>
+<script>
+const $ = id => document.getElementById(id);
+const KEYS = {ArrowUp: "forward", ArrowDown: "back", ArrowLeft: "left", ArrowRight: "right"};
+let held = null;      // the button being held
+let sending = false;  // only one drive request at a time
+
+async function post(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(2000),
+  });
+  if (!response.ok) throw new Error((await response.json()).error);
+}
+
+const fail = error => { $("status").textContent = "Problem: " + error.message; };
+const stopNow = () => post("/api/stop", {}).catch(fail);
+
+async function keepDriving() {
+  if (sending) return;
+  sending = true;
+  while (held) {
+    const speed = Number($("speed").value);
+    try {
+      // Short time limit: if this page or the Wi-Fi fails, the robot stops.
+      await post("/api/drive", {
+        left: held.dataset.left * speed, right: held.dataset.right * speed, seconds: 0.5,
+      });
+    } catch (error) { fail(error); }
+    await new Promise(done => setTimeout(done, 150));
+  }
+  sending = false;
+  stopNow();  // in case the last drive request arrived after the first stop
+}
+
+function hold(button) {
+  if (held) held.classList.remove("on");
+  held = button;
+  held.classList.add("on");
+  keepDriving();
+}
+
+function release() {
+  if (!held) return;
+  held.classList.remove("on");
+  held = null;
+  stopNow();
+}
+
+for (const button of document.querySelectorAll("[data-left]")) {
+  button.addEventListener("pointerdown", event => {
+    button.setPointerCapture(event.pointerId);
+    hold(button);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+    button.addEventListener(type, release);
+  button.addEventListener("contextmenu", event => event.preventDefault());
+}
+$("stop").addEventListener("pointerdown", () => { release(); stopNow(); });
+$("stop").addEventListener("click", stopNow);
+$("speed").addEventListener("input", () => { $("percent").textContent = $("speed").value; });
+
+addEventListener("keydown", event => {
+  if (event.key === " ") { event.preventDefault(); release(); stopNow(); }
+  if (!(event.key in KEYS) || event.target === $("speed")) return;
+  event.preventDefault();
+  if (!event.repeat) hold($(KEYS[event.key]));
+});
+addEventListener("keyup", event => { if (held && KEYS[event.key] === held.id) release(); });
+addEventListener("blur", release);
+document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
+
+const STATES = {stopped: "Stopped", driving: "Driving", timeout: "Stopped: no commands",
+                battery: "Stopped: motor battery empty"};
+async function showStatus() {
+  try {
+    const response = await fetch("/api/status", {signal: AbortSignal.timeout(2000)});
+    const s = await response.json();
+    $("status").textContent = s.connected
+      ? `${STATES[s.state] || s.state}. Motor battery ${s.battery_volts} V`
+      : "Problem: " + s.error;
+  } catch { $("status").textContent = "Can't reach the robot"; }
+  setTimeout(showStatus, 1000);
+}
+showStatus();
+</script>
+</body>
+</html>
